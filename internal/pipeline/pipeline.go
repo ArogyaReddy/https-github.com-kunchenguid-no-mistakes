@@ -11,11 +11,19 @@ import (
 
 // StepContext provides shared resources to pipeline steps during execution.
 type StepContext struct {
-	Ctx              context.Context
-	Run              *db.Run
-	Repo             *db.Repo
-	WorkDir          string
-	Agent            agent.Agent
+	Ctx     context.Context
+	Run     *db.Run
+	Repo    *db.Repo
+	WorkDir string
+	Agent   agent.Agent
+	// Reviewers is the cross-family review panel for this run, a sibling of
+	// Agent: every entry reviews the same diff independently. The executor
+	// always populates it, defaulting to {Agent} when no panel is configured,
+	// so steps never special-case the empty case.
+	Reviewers []agent.Agent
+	// ReviewPanel is true when SetReviewers received a non-empty list. It is
+	// false when Reviewers holds only the executor's impl-agent default.
+	ReviewPanel      bool
 	Config           *config.Config
 	DB               *db.DB
 	Log              func(string) // discrete log line (newline-terminated, user-visible + file)

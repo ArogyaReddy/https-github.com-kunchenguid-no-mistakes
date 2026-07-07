@@ -26,6 +26,50 @@ func parseFindings(raw string) (*findings, error) {
 	return &f, nil
 }
 
+// isUserSource reports whether a finding's Source is the true user sentinel.
+// Only user-authored findings are user-editable at the gate; reviewer-panel
+// sources (e.g. "codex", "claude") must not match.
+func isUserSource(source string) bool {
+	return source == nmtypes.FindingSourceUser
+}
+
+// reviewerSourceTag returns the bracketed provenance tag for a reviewer-panel
+// finding (e.g. "[codex]"), or "" when the source is unattributed: empty, the
+// agent sentinel, or the user sentinel (which renders its own [user] tag).
+func reviewerSourceTag(source string) string {
+	switch source {
+	case "", nmtypes.FindingSourceAgent, nmtypes.FindingSourceUser:
+		return ""
+	default:
+		return "[" + source + "]"
+	}
+}
+
+func findingRefBudget(width int, tagText string) (string, int) {
+	const (
+		findingGutterWidth = 8
+		minFindingRefWidth = 10
+	)
+
+	tagWidth := lipgloss.Width(tagText)
+	maxRefWidth := width - findingGutterWidth - 1 - tagWidth
+	if maxRefWidth < minFindingRefWidth && tagText != "" {
+		maxTagWidth := width - findingGutterWidth - 1 - minFindingRefWidth
+		switch {
+		case maxTagWidth <= 1:
+			tagText = ""
+		case tagWidth > maxTagWidth:
+			tagText, _ = cutText(tagText, maxTagWidth)
+		}
+		tagWidth = lipgloss.Width(tagText)
+		maxRefWidth = width - findingGutterWidth - 1 - tagWidth
+	}
+	if maxRefWidth < 1 {
+		maxRefWidth = 1
+	}
+	return tagText, maxRefWidth
+}
+
 // severityIcon returns the visual indicator for a finding severity.
 func severityIcon(severity string) string {
 	switch severity {
@@ -268,6 +312,7 @@ func renderFindingsRange(f *findings, width int, cursor int, selected map[string
 	// Individual findings.
 	greenStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiGreen))
 	blueStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiBlue))
+	cyanStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiCyan))
 	for idx := start; idx < end; idx++ {
 		item := f.Items[idx]
 		// Blank line between findings per DESIGN.md Gutter System.
@@ -295,10 +340,18 @@ func renderFindingsRange(f *findings, width int, cursor int, selected map[string
 		}
 		line := pointer + " " + checkbox + " " + iconStyled
 
-		// Tag user-authored findings right after the icon so they remain
-		// visible when unfocused and do not shift alignment of the ref.
-		if item.Source == nmtypes.FindingSourceUser {
-			line += " " + blueStyle.Render("[user]")
+		// Tag the finding's provenance right after the icon so it stays visible
+		// when unfocused and does not shift the alignment of the ref. User
+		// findings get a [user] tag; reviewer-panel findings get a [<reviewer>]
+		// tag (e.g. [codex], [claude]) so each reviewer's findings are
+		// attributable at the gate.
+		tagText := ""
+		tagStyle := cyanStyle
+		if isUserSource(item.Source) {
+			tagText = " [user]"
+			tagStyle = blueStyle
+		} else if tag := reviewerSourceTag(item.Source); tag != "" {
+			tagText = " " + tag
 		}
 
 		// File:line reference, truncated to fit within content width.
@@ -308,15 +361,20 @@ func renderFindingsRange(f *findings, width int, cursor int, selected map[string
 				ref = fmt.Sprintf("%s:%d", item.File, item.Line)
 			}
 			// Gutter prefix: cursor(1) + sp(1) + checkbox(3) + sp(1) + icon(1) + sp(1) = 8
-			maxRefWidth := width - 8 - 1 // -1 for space before ref
-			if maxRefWidth > 0 && lipgloss.Width(ref) > maxRefWidth {
+			tagText, maxRefWidth := findingRefBudget(width, tagText)
+			if lipgloss.Width(ref) > maxRefWidth {
 				ref, _ = cutText(ref, maxRefWidth)
+			}
+			if tagText != "" {
+				line += tagStyle.Render(tagText)
 			}
 			if idx == cursor {
 				line += " " + ref
 			} else {
 				line += " " + dimStyle.Render(ref)
 			}
+		} else if tagText != "" {
+			line += tagStyle.Render(tagText)
 		}
 
 		b.WriteString(line + "\n")
