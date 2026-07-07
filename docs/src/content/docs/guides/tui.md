@@ -52,6 +52,8 @@ Shows the branch name and run status in the header, followed by each step:
   │
   ⏸ Review     - awaiting approval       2/3 fixed
   │
+  ○ Improve Codebase
+  │
   ○ Test
   │
   ○ Document
@@ -153,7 +155,7 @@ When yolo mode is on, the footer changes from `y yolo` to `y end yolo`.
 | Key | Action |
 |---|---|
 | `a` | Approve - continue to next step |
-| `f` | Fix - send selected findings to agent for fixing |
+| `f` | Fix - send selected findings to agent for fixing when the step supports fixes |
 | `s` | Skip - skip this step and continue |
 | `x` | Abort - press twice to confirm (first press shows warning) |
 | `o` | Open PR URL in browser (when available) |
@@ -199,7 +201,8 @@ The `f fix (3/5)` label shows how many findings are selected out of the total.
 Press `e` to add or edit extra guidance for the current finding. Press `+` to add your own finding to the list. User-authored findings start selected by default and can be removed with `D`.
 
 Press `y` to toggle yolo mode when you want paused approval gates to resolve automatically.
-Yolo fixes gates with `auto-fix` and `ask-user` findings by selecting every finding, then approves the resulting fix-review gate.
+Yolo fixes fixable gates with `auto-fix` and `ask-user` findings by selecting every finding, then approves the resulting fix-review gate.
+It approves audit-only improve-codebase gates instead of fixing them.
 It approves gates with no findings or only `action: no-op` findings as-is, and fixes each step at most once so unresolved findings do not loop forever.
 
 ## Outcome banner

@@ -102,6 +102,92 @@ func TestGetChecksPassesRepoFlag(t *testing.T) {
 	}
 }
 
+func TestGetChecksFallsBackWhenJSONFlagUnsupported(t *testing.T) {
+	t.Parallel()
+
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr checks 123 --repo test/repo --json name,state,bucket,completedAt": {
+			stderr: "unknown flag: --json\n",
+			code:   1,
+		},
+		"gh pr checks 123 --repo test/repo": {
+			stdout: "build\tpass\t1m0s\thttps://example.test/build\nunit\tfail\t2m0s\thttps://example.test/unit\nqueue\tpending\t\thttps://example.test/queue\n",
+		},
+	}), nil, "", "test/repo")
+
+	checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123"})
+	if err != nil {
+		t.Fatalf("GetChecks() error = %v", err)
+	}
+	if len(checks) != 3 {
+		t.Fatalf("len(checks) = %d, want 3", len(checks))
+	}
+	if checks[0].Name != "build" || checks[0].Bucket != scm.CheckBucketPass {
+		t.Fatalf("checks[0] = %+v, want passing build", checks[0])
+	}
+	if checks[1].Name != "unit" || checks[1].Bucket != scm.CheckBucketFail {
+		t.Fatalf("checks[1] = %+v, want failing unit", checks[1])
+	}
+	if checks[2].Name != "queue" || checks[2].Bucket != scm.CheckBucketPending {
+		t.Fatalf("checks[2] = %+v, want pending queue", checks[2])
+	}
+}
+
+func TestGetChecksPlainFallbackParsesOutputOnNonZeroExit(t *testing.T) {
+	t.Parallel()
+
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr checks 123 --repo test/repo --json name,state,bucket,completedAt": {
+			stderr: "unknown flag: --json\n",
+			code:   1,
+		},
+		"gh pr checks 123 --repo test/repo": {
+			stdout: "build\tpass\t1m0s\thttps://example.test/build\nunit\tfail\t2m0s\thttps://example.test/unit\nqueue\tpending\t\thttps://example.test/queue\n",
+			code:   8,
+		},
+	}), nil, "", "test/repo")
+
+	checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123"})
+	if err != nil {
+		t.Fatalf("GetChecks() error = %v", err)
+	}
+	if len(checks) != 3 {
+		t.Fatalf("len(checks) = %d, want 3", len(checks))
+	}
+	if checks[0].Name != "build" || checks[0].Bucket != scm.CheckBucketPass {
+		t.Fatalf("checks[0] = %+v, want passing build", checks[0])
+	}
+	if checks[1].Name != "unit" || checks[1].Bucket != scm.CheckBucketFail {
+		t.Fatalf("checks[1] = %+v, want failing unit", checks[1])
+	}
+	if checks[2].Name != "queue" || checks[2].Bucket != scm.CheckBucketPending {
+		t.Fatalf("checks[2] = %+v, want pending queue", checks[2])
+	}
+}
+
+func TestGetChecksPlainFallbackRejectsUnrecognizedErrorOutput(t *testing.T) {
+	t.Parallel()
+
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr checks 123 --repo test/repo --json name,state,bucket,completedAt": {
+			stderr: "unknown flag: --json\n",
+			code:   1,
+		},
+		"gh pr checks 123 --repo test/repo": {
+			stderr: "HTTP 401\tbad credentials\n",
+			code:   1,
+		},
+	}), nil, "", "test/repo")
+
+	_, err := host.GetChecks(context.Background(), &scm.PR{Number: "123"})
+	if err == nil {
+		t.Fatal("expected unrecognized non-zero plain output to remain an error")
+	}
+	if !strings.Contains(err.Error(), "gh pr checks") {
+		t.Fatalf("error = %v, want gh pr checks context", err)
+	}
+}
+
 func TestGetPRStatePassesRepoFlag(t *testing.T) {
 	t.Parallel()
 
@@ -166,6 +252,64 @@ func TestUpdatePRStreamsBodyThroughStdin(t *testing.T) {
 	}
 }
 
+func TestUpdatePRFallsBackToAPIWhenPREditGraphQLBreaks(t *testing.T) {
+	t.Parallel()
+
+	const body = "## What Changed\n\n- update existing pull request bodies through REST fallback"
+	apiPayload := `{"body":"## What Changed\n\n- update existing pull request bodies through REST fallback","title":"fix: cap body"}`
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr edit 42 --repo test/repo --title fix: cap body --body-file -": {
+			stderr:    "GraphQL: Projects (classic) is being deprecated (repository.pullRequest.projectCards)\n",
+			wantStdin: body,
+			code:      1,
+		},
+		"gh api repos/test/repo/pulls/42 --method PATCH --input -": {
+			wantStdin: apiPayload,
+		},
+	}), nil, "", "test/repo")
+
+	pr := &scm.PR{Number: "42", URL: "https://github.com/test/repo/pull/42"}
+	updated, err := host.UpdatePR(context.Background(), pr, scm.PRContent{
+		Title: "fix: cap body",
+		Body:  body,
+	})
+	if err != nil {
+		t.Fatalf("UpdatePR() error = %v", err)
+	}
+	if updated != pr {
+		t.Fatalf("UpdatePR() = %+v, want original PR", updated)
+	}
+}
+
+func TestUpdatePRFallbackScopesAPIToEnterpriseHost(t *testing.T) {
+	t.Parallel()
+
+	const body = "## What Changed\n\n- update existing pull request bodies through REST fallback"
+	apiPayload := `{"body":"## What Changed\n\n- update existing pull request bodies through REST fallback","title":"fix: cap body"}`
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr edit 42 --repo ghe.example.com/test/repo --title fix: cap body --body-file -": {
+			stderr:    "GraphQL: Projects (classic) is being deprecated (repository.pullRequest.projectCards)\n",
+			wantStdin: body,
+			code:      1,
+		},
+		"gh api repos/test/repo/pulls/42 --method PATCH --input - --hostname ghe.example.com": {
+			wantStdin: apiPayload,
+		},
+	}), nil, "ghe.example.com", "ghe.example.com/test/repo")
+
+	pr := &scm.PR{Number: "42", URL: "https://ghe.example.com/test/repo/pull/42"}
+	updated, err := host.UpdatePR(context.Background(), pr, scm.PRContent{
+		Title: "fix: cap body",
+		Body:  body,
+	})
+	if err != nil {
+		t.Fatalf("UpdatePR() error = %v", err)
+	}
+	if updated != pr {
+		t.Fatalf("UpdatePR() = %+v, want original PR", updated)
+	}
+}
+
 func TestGetChecksFallsBackToStateWhenBucketMissing(t *testing.T) {
 	t.Parallel()
 
@@ -187,6 +331,28 @@ func TestGetChecksFallsBackToStateWhenBucketMissing(t *testing.T) {
 	}
 	if checks[1].Name != "tests" || checks[1].Bucket != scm.CheckBucketPending {
 		t.Fatalf("checks[1] = %+v, want pending tests check", checks[1])
+	}
+}
+
+func TestGetChecksParsesJSONOutputOnNonZeroExit(t *testing.T) {
+	t.Parallel()
+
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr checks 123 --json name,state,bucket,completedAt": {
+			stdout: `[{"name":"queue","state":"PENDING","bucket":"pending"}]` + "\n",
+			code:   8,
+		},
+	}), nil, "", "")
+
+	checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123"})
+	if err != nil {
+		t.Fatalf("GetChecks() error = %v", err)
+	}
+	if len(checks) != 1 {
+		t.Fatalf("len(checks) = %d, want 1", len(checks))
+	}
+	if checks[0].Name != "queue" || checks[0].Bucket != scm.CheckBucketPending {
+		t.Fatalf("checks[0] = %+v, want pending queue", checks[0])
 	}
 }
 

@@ -16,6 +16,7 @@ Without any provider setup, `no-mistakes` still gives you the local gate:
 
 - rebase
 - review
+- improve-codebase when triggered
 - test
 - document
 - lint
@@ -72,6 +73,9 @@ For PR and workflow-run commands, no-mistakes passes the repository slug from th
 - CI check polling with exponential backoff (30s → 60s → 120s) until the PR is merged, closed, or the configured `ci_timeout` idle window elapses
 - Failed job log fetching (`gh run view --log-failed`) for the CI auto-fix step
 - PR mergeability polling, and agent-driven resolution when the provider reports an actual merge conflict
+
+When a `gh` version does not support JSON output for `gh pr checks`, no-mistakes falls back to parsing the plain `gh pr checks` output so CI polling can still classify pass, fail, pending, cancelled, and skipped checks.
+If `gh pr edit` fails because GitHub's GraphQL response includes deprecated project fields, no-mistakes retries the same PR title/body update through the GitHub REST API.
 
 ### GitHub fork contributions
 
@@ -213,7 +217,7 @@ If your upstream isn't GitHub, GitLab, Bitbucket Cloud, or Azure DevOps:
 - The **PR** step marks itself as `skipped`.
 - The **CI** step marks itself as `skipped`.
 
-Everything before push (rebase, review, test, document, lint) still works regardless of host. If your host has a CLI that exposes CI status and PR state, open an issue - new providers are straightforward to add.
+Everything before push (rebase, review, improve-codebase, test, document, lint) still works regardless of host. If your host has a CLI that exposes CI status and PR state, open an issue - new providers are straightforward to add.
 
 ## Checking what's wired up
 

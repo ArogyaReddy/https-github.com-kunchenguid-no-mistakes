@@ -39,7 +39,7 @@ Navigate to any git repo with an `origin` remote:
 no-mistakes init
 ```
 
-This creates or refreshes a local bare repo at `~/.no-mistakes/repos/<id>.git`, installs a post-receive hook, best-effort isolates the gate's hooks path from shared local Git config writes when Git supports `config --worktree`, adds or repairs a `no-mistakes` git remote in your working repo, installs the `/no-mistakes` agent skill, and ensures the daemon is running.
+This creates or refreshes a local bare repo at `~/.no-mistakes/repos/<id>.git`, installs a post-receive hook, best-effort isolates the gate's hooks path from shared local Git config writes when Git supports `config --worktree`, adds or repairs a `no-mistakes` git remote in your working repo, installs the `/no-mistakes` agent skill plus its bundled `improve-codebase` dependency, and ensures the daemon is running.
 
 For GitHub fork contributions, keep `origin` pointed at the parent repository and pass your fork as the push target:
 
@@ -56,7 +56,7 @@ $ no-mistakes init
     repo  /Users/you/src/my-repo
     gate  no-mistakes → /Users/you/.no-mistakes/repos/abc123def456.git
   remote  git@github.com:you/my-repo.git
-   skill  /no-mistakes installed for agents at user level
+   skill  /no-mistakes + improve-codebase installed for agents at user level
 
   Push through the gate with:
   git push no-mistakes <branch>
@@ -66,7 +66,7 @@ $ no-mistakes init
 Without fork routing, you can bypass the gate for a specific push with `git push origin <branch>`.
 With `--fork-url`, bypassing the gate means pushing to your fork URL yourself.
 
-You can safely re-run `no-mistakes init` later to refresh gate wiring or update the installed agent skill after an upgrade.
+You can safely re-run `no-mistakes init` later to refresh gate wiring or update the installed agent skills after an upgrade.
 If you rename or move the repo directory, re-run `no-mistakes init` from the new path to reattach the existing gate and keep its run history.
 Copied repos get their own fresh gate while the original path still exists.
 
@@ -95,7 +95,7 @@ The TUI shows each step's progress, streams agent output, and pauses for your ap
 ## Or let your agent run the gate
 
 If you are already working inside a coding agent like Claude Code, you don't have to switch to the terminal at all.
-`no-mistakes init` installed the `/no-mistakes` skill at user level, available in every repo, so you can ask the agent to do a task and gate it:
+`no-mistakes init` installed the `/no-mistakes` skill and bundled `improve-codebase` dependency at user level, available in every repo, so you can ask the agent to do a task and gate it:
 
 ```
 /no-mistakes add a --json flag to the status command
@@ -121,11 +121,12 @@ The pipeline runs these steps in order:
 1. **Intent** - use agent-supplied intent when present, otherwise infer author intent from recent local agent transcripts
 2. **Rebase** - onto the latest upstream and pushed-branch target
 3. **Review** - AI code review of your diff
-4. **Test** - baseline tests plus evidence checks when intent is known
-5. **Document** - updates docs and reports unresolved gaps
-6. **Lint** - your linters (configured command or agent-detected)
-7. **Push** - to the configured push target
-8. **PR** - create or update the pull request
-9. **CI** - poll CI, watch PR mergeability, auto-fix failures
+4. **Improve Codebase** - read-only structural gate when the change-set looks risky
+5. **Test** - baseline tests plus evidence checks when intent is known
+6. **Document** - updates docs and reports unresolved gaps
+7. **Lint** - your linters (configured command or agent-detected)
+8. **Push** - to the configured push target
+9. **PR** - create or update the pull request
+10. **CI** - poll CI, watch PR mergeability, auto-fix failures
 
 Steps that find issues pause for your approval. See the [Pipeline concept page](/no-mistakes/concepts/pipeline/) for the overview and [Pipeline Steps](/no-mistakes/reference/pipeline-steps/) for each step's exact behavior.

@@ -53,6 +53,9 @@ test:
   evidence:
     store_in_repo: false
     dir: .no-mistakes/evidence
+
+improve_codebase:
+  mode: auto
 ```
 
 ## Fields
@@ -77,7 +80,7 @@ You can also set an ordered fallback list:
 agent: [codex, claude]
 ```
 
-The list is filtered to entries available to the daemon at run startup, and the first available entry becomes the primary agent. If a pipeline invocation fails because that agent process cannot start or exits with an error, no-mistakes retries that invocation with the next available fallback. Structured findings and schema/output validation problems do not trigger fallback.
+The list is filtered to entries available to the daemon at run startup, and the first available entry becomes the primary agent. If a pipeline invocation fails because that agent process cannot start, exits with an error, or cannot satisfy an adapter-enforced read-only invocation, no-mistakes retries that invocation with the next available fallback. Structured findings and schema/output validation problems do not trigger fallback.
 
 ### acpx_path
 
@@ -156,6 +159,7 @@ Smart defaults:
 
 - For `claude`, supplying `--permission-mode` (or `--dangerously-skip-permissions`) suppresses the default `--dangerously-skip-permissions`.
 - For `codex`, supplying `--ask-for-approval`, `--sandbox`, or `--dangerously-bypass-approvals-and-sandbox` suppresses the default `--dangerously-bypass-approvals-and-sandbox`.
+- Read-only audit invocations override conflicting Claude permission flags with `--permission-mode plan` and conflicting Codex sandbox flags with `--sandbox read-only`.
 
 Permission and sandbox flags affect the underlying agent, but they do not disable no-mistakes' pipeline prompt steering.
 Pipeline agents are still told to keep intentional writes inside the worktree and avoid mutating system state outside it.
@@ -257,7 +261,7 @@ These are global defaults. Per-repo config can override individual steps.
 ### intent
 
 Transcript-based user-intent extraction settings.
-When enabled and no intent was supplied directly for the run, no-mistakes can read recent local agent transcripts, match the session that produced the change, summarize the author's intent, pass that summary to rebase, review, test, document, lint, CI auto-fix, and PR prompts, and include it in generated PR descriptions.
+When enabled and no intent was supplied directly for the run, no-mistakes can read recent local agent transcripts, match the session that produced the change, summarize the author's intent, pass that summary to rebase, review, improve-codebase, test, document, lint, CI auto-fix, and PR prompts, and include it in generated PR descriptions.
 
 | | |
 |---|---|
@@ -279,6 +283,22 @@ For multi-file diffs, no-mistakes still requires at least two overlapping files 
 Partial matches older than 24 hours are rejected unless their raw score is at least `0.8`.
 If exactly one accepted candidate has a raw score of at least `0.85`, that decisive candidate wins before recency ranking.
 Otherwise, accepted candidates are ranked by confidence, which combines the raw score with a small recency boost, with ties going to the most recent matching session, and ambiguous accepted candidates may be disambiguated by the configured pipeline agent.
+
+### improve_codebase
+
+Controls the read-only improve-codebase structural gate that runs after review and before test.
+
+| | |
+|---|---|
+| Type | `object` |
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `improve_codebase.mode` | `string` | `auto` | `auto` runs only for structurally risky change-sets, `always` runs every time, and `off` disables the step |
+
+This setting is policy only: it does not run shell commands or let repo config choose an arbitrary skill path.
+For gated runs, repo `improve_codebase.mode` is read from the trusted default-branch `.no-mistakes.yaml` copy when present, not from the pushed branch being validated.
+A pushed branch cannot disable the improve-codebase gate for its own run.
 
 ### test.evidence
 

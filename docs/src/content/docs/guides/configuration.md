@@ -15,6 +15,7 @@ work. Config exists for the parts that genuinely vary by machine or repo:
 - where test evidence artifacts should be stored
 - how aggressive the auto-fix loop should be
 - how soon AXI should call an active step quiet
+- when the read-only improve-codebase structural gate should run
 - whether no-mistakes should infer intent from recent local agent transcripts
 
 Config is split across two files:
@@ -76,8 +77,8 @@ agent_args_override:
     - gpt-5.4
     - --full-auto
 
-# How long the CI step monitors an open PR (provider CI status plus GitHub/GitLab
-# mergeability) with no base-branch movement before giving up. Each base-branch
+# How long the CI step monitors an open PR (provider CI status plus GitHub,
+# GitLab, or Azure DevOps mergeability) with no base-branch movement before giving up. Each base-branch
 # advance re-arms the timer, so an actively-updated green PR keeps its monitor.
 # Use "unlimited" (or aliases "none", "off", "never", or any non-positive
 # duration) to monitor until the PR is merged, closed, or aborted.
@@ -112,6 +113,10 @@ test:
   evidence:
     store_in_repo: false
     dir: .no-mistakes/evidence
+
+# Conditional read-only structural gate after review and before test.
+improve_codebase:
+  mode: auto  # auto | always | off
 ```
 
 See [Global Config Reference](/no-mistakes/reference/global-config/) for the full field listing.
@@ -140,7 +145,7 @@ commands:
   test: "go test -race ./..."
   format: "gofmt -w ."
 
-# Ignore these paths during review and documentation checks.
+# Ignore these paths during review, improve-codebase, and documentation checks.
 ignore_patterns:
   - "*.generated.go"
   - "vendor/**"
@@ -160,6 +165,11 @@ test:
   evidence:
     store_in_repo: true
     dir: .no-mistakes/evidence
+
+# Repo policy for the improve-codebase structural gate.
+# Read from the trusted default-branch copy for gated runs.
+improve_codebase:
+  mode: auto
 ```
 
 See [Repo Config Reference](/no-mistakes/reference/repo-config/) for the full field listing.
@@ -174,6 +184,7 @@ See [Repo Config Reference](/no-mistakes/reference/repo-config/) for the full fi
 - `auto_fix` from the repo config overlays global auto_fix. Fields not set in the repo config fall through to the global default.
 - `intent` from the repo config overlays global intent settings. Fields not set in the repo config fall through to the global default, except `intent.disabled_readers`, which adds to globally disabled readers.
 - `test.evidence` from the repo config overlays global test evidence settings. Fields not set in the repo config fall through to the global default.
+- `improve_codebase.mode` from repo config overlays global mode, but gated runs read the repo value from the trusted default-branch `.no-mistakes.yaml`, not the pushed branch.
 - `commands` and `ignore_patterns` are repo-only fields.
 - `ci_timeout` and `auto_fix.ci` are the canonical keys; `babysit_timeout` and `auto_fix.babysit` are still accepted as legacy aliases.
 - If `commands.test` is set, the test step runs it first as the baseline; when user intent is available, the agent may still run afterward to gather evidence-oriented validation.
@@ -190,7 +201,7 @@ For lint, that gap includes safe formatter and linter fixes during the initial l
 
 ## Ignore pattern rules
 
-Patterns in `ignore_patterns` control which files are excluded from review and documentation checks:
+Patterns in `ignore_patterns` control which files are excluded from review, improve-codebase, and documentation checks:
 
 | Pattern | Match rule |
 |---|---|

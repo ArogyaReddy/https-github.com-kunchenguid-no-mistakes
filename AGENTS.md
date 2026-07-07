@@ -23,7 +23,7 @@ Most implementation code lives under `internal/`.
 - Run unit/integration tests directly: `go test -race ./...`
 - Run end-to-end tests: `make e2e`
 - Re-record end-to-end fixtures: `make e2e-record`
-- Regenerate the committed agent skill: `make skill`
+- Regenerate the committed no-mistakes agent skill: `make skill`
 - Run skill drift check and vet: `make lint`
 - Run vet directly: `go vet ./...`
 - Format all Go files: `make fmt`
@@ -52,7 +52,7 @@ Safest local verification sequence after non-trivial changes:
 - `cmd/no-mistakes`: process entrypoint
 - `internal/cli`: cobra commands and CLI wiring
 - `internal/daemon`: background daemon and run management
-- `internal/pipeline` and `internal/pipeline/steps`: orchestration plus review/test/lint/push/PR/CI steps
+- `internal/pipeline` and `internal/pipeline/steps`: orchestration plus review/improve-codebase/test/document/lint/push/PR/CI steps
 - `internal/agent`: Claude, Codex, Rovo Dev, OpenCode, Pi, Copilot, and ACP/acpx integrations
 - `internal/git`, `internal/ipc`, `internal/config`, `internal/db`, `internal/paths`, `internal/types`: shared infrastructure
 - `internal/tui`: terminal UI
@@ -84,6 +84,7 @@ Safest local verification sequence after non-trivial changes:
 **Agent-Guidance Surfaces**
 
 - `skills/no-mistakes/SKILL.md` is **generated**, not hand-written: the source of truth is the `body` constant in `internal/skill/skill.go`. Edit the body, then `make skill` to regenerate; `make lint` runs `skill-check` (`genskill --check`) and fails CI on drift. Never edit `SKILL.md` directly. `no-mistakes init` installs/refreshes this same rendering at user level, so the strings in the Go source are what ships to agents.
+- `skills/improve-codebase/` is the public bundled dependency skill installed alongside `/no-mistakes`; `internal/skill/bundled/improve-codebase/` is the embedded copy that ships in the binary. Keep the two trees byte-for-byte identical when editing the skill package; `TestBundledImproveCodebaseMatchesPublicSkill` fails on drift.
 - The "how an agent drives the pipeline" guidance lives in **three surfaces that must stay in sync**: (1) the skill body above (loaded when an agent invokes `/no-mistakes`); (2) the live `axi` output strings in `internal/cli/axi*.go` - the home `help` (`axi.go`), the gate `note`/`help` and run/respond return help (`axi_render.go` `gateFields`), and the `--help` Long strings (`axi_drive.go`); and (3) the published `docs/src/content/docs/guides/agents.md`. When you change driving guidance in one, mirror it in the others. The point-of-use `axi` strings are the layer an agent reads while driving without reopening the skill.
 - Review auto-fix is disabled by default (`config.go` `autoFixDefaults` `Review: 0`; a repo or global `auto_fix.review > 0` override re-enables it through `AutoFixLimit(types.StepReview)` and the executor auto-fix loop), so blocking and ask-user review findings park for an agent decision rather than being silently self-fixed.
   An info-level auto-fix review finding under the default neither parks nor is fixed, so keep the skill, live `axi` note, and docs qualified if you touch review auto-fix.
@@ -94,6 +95,7 @@ Safest local verification sequence after non-trivial changes:
 - Prefer `exec.CommandContext` for subprocesses.
 - Route every long-lived subprocess spawned on behalf of a cancellable step/agent invocation through `shellenv.ConfigureShellCommand(cmd)` after building the `*exec.Cmd`.
   It puts the child in its own process tree boundary (Unix `Setpgid`, Windows job object with `taskkill` fallback) and installs `cmd.Cancel` to kill the whole tree on context cancellation.
+  On Windows it also hides daemon-launched console subprocess windows, so managed runs do not flash transient terminals.
   Without it, `exec.CommandContext` only kills the direct child and grandchildren survive (e.g. `npm` -> `node` test workers, agent-spawned git/build/editor), keep running, and hold the worktree locked so the next run on the same branch cannot proceed.
   Applied to the step shell runner (`runShellCommandWithEnv`) and the native agent `runOnce` builders (claude, codex, pi, copilot, acpx); apply it to any new subprocess in those paths.
 - `cmd.Cancel` only covers the **cancellation** half of the lifecycle.
@@ -156,7 +158,7 @@ Safest local verification sequence after non-trivial changes:
 
 - The daemon runs `commands.*` from `.no-mistakes.yaml` verbatim via `sh -c`, and `agent` selects which process launches (incl. `acp:` targets) with the maintainer's credentials. To prevent supply-chain RCE, the **code-executing selection fields (`commands.{test,lint,format}` and `agent`)** are loaded from the trusted default branch, never from the pushed SHA. See `internal/daemon/manager.go` `startRun` + `loadTrustedRepoConfig`, and `config.EffectiveRepoConfig`.
 - `startRun` fetches the default branch, resolves it to an exact commit SHA (`git.ResolveRef`), and `loadTrustedRepoConfig` reads `.no-mistakes.yaml` at that **pinned SHA** (not the `origin/<defaultBranch>` ref name). On fetch failure (or if the ref does not resolve) the trusted SHA is empty → `loadTrustedRepoConfig` returns nil → `EffectiveRepoConfig` forces empty `commands`/`agent`. This fails closed: a stale `origin/<default>` ref left in the shared bare repo by a previous run cannot serve a value the live default branch removed. Regression tests: `TestLoadTrustedRepoConfig_FailClosedOnFetchFailure`, `TestLoadTrustedRepoConfig_PinnedSHAReadsFreshDefaultBranch`.
-- Non-executing fields (`ignore_patterns`, `auto_fix`, `intent`, `test`) are still read from the pushed branch.
+- Non-executing per-change fields (`ignore_patterns`, `auto_fix`, `intent`, `test`) are still read from the pushed branch. Policy fields such as `improve_codebase.mode` are read from the trusted default-branch copy when present.
 - `allow_repo_commands` is **per-repo, read from the trusted default-branch copy of `.no-mistakes.yaml`** (declared on `RepoConfig`), never the global config and never the pushed SHA. It defaults `false`; when `true` the maintainer has opted in to honoring the pushed branch's `commands` and `agent` wholesale. A contributor cannot self-enable it from a pushed branch. When changing this logic, keep `commands`/`agent` locked to the default branch and update the e2e test `TestRepoConfigCommandsFromDefaultBranch` (incl. the `pushed_branch_cannot_self_enable` subtest).
 - The e2e harness models a trusted single-developer environment, so it commits `allow_repo_commands: true` to the default-branch `.no-mistakes.yaml` via `SetupOpts.AllowRepoCommands`; security tests pass `false` to exercise the secure default.
 

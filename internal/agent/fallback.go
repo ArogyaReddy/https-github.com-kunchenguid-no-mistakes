@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -11,7 +12,8 @@ type fallbackAgent struct {
 }
 
 // NewFallback returns an Agent that tries each agent in order when an
-// invocation fails because the current agent process is unavailable.
+// invocation fails because the current agent process is unavailable or cannot
+// satisfy invocation constraints such as adapter-enforced read-only mode.
 func NewFallback(agents []Agent) Agent {
 	switch len(agents) {
 	case 0:
@@ -67,6 +69,9 @@ func (a *fallbackAgent) Close() error {
 func isAgentUnavailableError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, ErrReadOnlyUnsupported) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	unavailable := []string{
