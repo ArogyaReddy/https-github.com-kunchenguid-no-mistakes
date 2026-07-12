@@ -386,6 +386,7 @@ intent:
 // defaultBinary maps agent names to their default binary names.
 var defaultBinary = map[types.AgentName]string{
 	types.AgentClaude:   "claude",
+	types.AgentGemini:   "gemini",
 	types.AgentCodex:    "codex",
 	types.AgentRovoDev:  "acli",
 	types.AgentOpenCode: "opencode",
@@ -396,6 +397,7 @@ var defaultBinary = map[types.AgentName]string{
 // agentProbeOrder is the priority order for auto-detecting agents.
 var agentProbeOrder = []types.AgentName{
 	types.AgentClaude,
+	types.AgentGemini,
 	types.AgentCodex,
 	types.AgentOpenCode,
 	types.AgentRovoDev,
@@ -632,6 +634,7 @@ func (c *Config) AgentArgsFor(name types.AgentName) []string {
 // agent_args_override.
 var agentArgsOverrideAgents = map[string]bool{
 	string(types.AgentClaude):   true,
+	string(types.AgentGemini):   true,
 	string(types.AgentCodex):    true,
 	string(types.AgentRovoDev):  true,
 	string(types.AgentOpenCode): true,
@@ -643,6 +646,11 @@ var agentArgsOverrideAgents = map[string]bool{
 // users cannot override through agent_args_override. A flag is matched by its
 // bare form (e.g. "--color") as well as the "--color=value" form.
 var reservedAgentArgs = map[string]map[string]bool{
+	string(types.AgentGemini): {
+		"-p":              true,
+		"--output-format": true,
+	},
+
 	string(types.AgentClaude): {
 		"-p":              true,
 		"--print":         true,
@@ -697,7 +705,7 @@ var reservedAgentArgs = map[string]map[string]bool{
 func validateAgentArgsOverride(override map[string][]string) error {
 	for name, args := range override {
 		if !agentArgsOverrideAgents[name] {
-			return fmt.Errorf("invalid agent name in agent_args_override: %q (valid: claude, codex, rovodev, opencode, pi, copilot)", name)
+			return fmt.Errorf("invalid agent name in agent_args_override: %q (valid: claude, gemini, codex, rovodev, opencode, pi, copilot)", name)
 		}
 		reserved := reservedAgentArgs[name]
 		for i, arg := range args {
