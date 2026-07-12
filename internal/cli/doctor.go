@@ -107,6 +107,7 @@ func newDoctorCmd() *cobra.Command {
 					{"rovodev", "acli"},
 					{"opencode", "opencode"},
 					{"pi", "pi"},
+					{"omp", "omp"},
 					{"copilot", "copilot"},
 					{"acpx", "acpx"},
 				}
