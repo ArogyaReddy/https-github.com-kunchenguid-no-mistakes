@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
@@ -23,6 +25,13 @@ type Host struct {
 	host         string // repo's GitHub hostname; scopes the auth check
 	repo         string // "owner/name" slug for --repo; empty when unknown
 	forkOwner    string // fork owner for cross-repository PR heads
+
+	// checksJSONUnsupported memoizes that `gh pr checks --json` isn't
+	// supported by the resolved gh binary (added in gh v2.50.0, cli/cli#9079),
+	// so GetChecks stops retrying it and goes straight to the
+	// statusCheckRollup fallback. Attempted at most once per Host; a fresh
+	// Host is built per CI-step run, so the memo lasts for that run.
+	checksJSONUnsupported atomic.Bool
 }
 
 // New builds a Host. cliAvailable reports whether the gh binary is
@@ -256,22 +265,120 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 	cmd := h.cmd(ctx, "gh", args...)
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("gh pr view: %w", err)
+		return "", ghCLIError("gh pr view", err)
 	}
 	return normalizePRState(strings.TrimSpace(string(out))), nil
 }
 
+// GetChecks reports each check's normalized state for pr. On gh >= 2.50.0 it
+// runs `gh pr checks --json` directly. On older gh, that flag doesn't exist
+// (cli/cli#9079 added it in 2.50.0); the first time that's detected via its
+// stderr ("unknown flag: --json"), it's memoized on h so every later call on
+// this Host goes straight to the statusCheckRollup fallback instead of
+// re-attempting a flag that will never work; the memo is per-Host, and a
+// fresh Host is built for each CI-step run.
 func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
+	if !h.checksJSONUnsupported.Load() {
+		checks, err, unsupported := h.getChecksViaFlag(ctx, pr)
+		if !unsupported {
+			return checks, err
+		}
+		h.checksJSONUnsupported.Store(true)
+	}
+	return h.getChecksViaStatusRollup(ctx, pr)
+}
+
+// getChecksViaFlag runs `gh pr checks --json`. unsupported is true only when
+// gh rejected --json itself (stderr "unknown flag: --json"), signaling the
+// caller should fall back rather than treat this as a real error.
+func (h *Host) getChecksViaFlag(ctx context.Context, pr *scm.PR) (checks []scm.Check, err error, unsupported bool) {
 	args := append([]string{"pr", "checks", pr.Number}, h.repoArgs()...)
 	args = append(args, "--json", "name,state,bucket,completedAt")
 	cmd := h.cmd(ctx, "gh", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if strings.Contains(string(out), "no checks reported") {
-			return nil, nil
+	out, cmdErr := cmd.Output()
+	if cmdErr != nil {
+		stderr := exitStderr(cmdErr)
+		if strings.Contains(string(out)+string(stderr), "no checks reported") {
+			return nil, nil, false
 		}
-		return nil, fmt.Errorf("gh pr checks: %w", err)
+		if strings.Contains(string(stderr), "unknown flag: --json") {
+			return nil, nil, true
+		}
+		return nil, ghCLIError("gh pr checks", cmdErr), false
 	}
+	checks, err = parseChecksJSON(out)
+	return checks, err, false
+}
+
+// getChecksViaStatusRollup is the compatibility fallback for gh < 2.50.0: it
+// reads the same information through `gh pr view --json statusCheckRollup`,
+// which has been stable since long before `pr checks --json` existed and
+// exits 0 with well-formed JSON regardless of check state (unlike `pr
+// checks`, which uses nonzero exits to signal pending/failing checks).
+func (h *Host) getChecksViaStatusRollup(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
+	args := append([]string{"pr", "view", pr.Number}, h.repoArgs()...)
+	args = append(args, "--json", "statusCheckRollup")
+	cmd := h.cmd(ctx, "gh", args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, ghCLIError("gh pr view statusCheckRollup", err)
+	}
+	var payload struct {
+		StatusCheckRollup []struct {
+			Typename    string `json:"__typename"`
+			Name        string `json:"name"`
+			Context     string `json:"context"`
+			Conclusion  string `json:"conclusion"`
+			Status      string `json:"status"`
+			State       string `json:"state"`
+			CompletedAt string `json:"completedAt"`
+		} `json:"statusCheckRollup"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return nil, fmt.Errorf("parse CI checks: %w", err)
+	}
+	checks := make([]scm.Check, 0, len(payload.StatusCheckRollup))
+	for _, item := range payload.StatusCheckRollup {
+		name, state := item.Name, item.Conclusion
+		if item.Typename == "StatusContext" {
+			name, state = item.Context, item.State
+		} else if state == "" {
+			state = item.Status
+		}
+		// normalizeCheckBucket's default is the EMPTY bucket, which
+		// downstream counts as neither Failing() nor Pending() and so
+		// is treated as PASSED (ci.go's aggregation default branch).
+		// An unrecognized future state must keep polling, never
+		// silently green-light the merge gate.
+		bucket := normalizeCheckBucket("", state)
+		if bucket == "" {
+			bucket = scm.CheckBucketPending
+		}
+		var completedAt time.Time
+		if item.CompletedAt != "" {
+			if parsed, parseErr := time.Parse(time.RFC3339, item.CompletedAt); parseErr == nil {
+				completedAt = parsed
+			}
+		}
+		checks = append(checks, scm.Check{Name: name, Bucket: bucket, CompletedAt: completedAt})
+	}
+	return checks, nil
+}
+
+func (h *Host) GetMergeableState(ctx context.Context, pr *scm.PR) (scm.MergeableState, error) {
+	args := append([]string{"pr", "view", pr.Number}, h.repoArgs()...)
+	args = append(args, "--json", "mergeable", "--jq", ".mergeable")
+	cmd := h.cmd(ctx, "gh", args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", ghCLIError("gh pr view mergeable", err)
+	}
+	return normalizeMergeableState(strings.TrimSpace(string(out))), nil
+}
+
+// parseChecksJSON decodes the `gh pr checks --json name,state,bucket,completedAt`
+// payload into normalized checks.
+func parseChecksJSON(out []byte) ([]scm.Check, error) {
 	var raw []struct {
 		Name        string `json:"name"`
 		State       string `json:"state"`
@@ -289,20 +396,60 @@ func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
 				completedAt = parsed
 			}
 		}
-		checks = append(checks, scm.Check{Name: r.Name, Bucket: normalizeCheckBucket(r.Bucket, r.State), CompletedAt: completedAt})
+		// Same hardening as getChecksViaStatusRollup: the EMPTY bucket is
+		// counted as neither Failing() nor Pending() downstream and so is
+		// treated as PASSED (ci.go's aggregation default branch). An
+		// unrecognized future state must keep polling, never silently
+		// green-light the merge gate.
+		bucket := normalizeCheckBucket(r.Bucket, r.State)
+		if bucket == "" {
+			bucket = scm.CheckBucketPending
+		}
+		checks = append(checks, scm.Check{Name: r.Name, Bucket: bucket, CompletedAt: completedAt})
 	}
 	return checks, nil
 }
 
-func (h *Host) GetMergeableState(ctx context.Context, pr *scm.PR) (scm.MergeableState, error) {
-	args := append([]string{"pr", "view", pr.Number}, h.repoArgs()...)
-	args = append(args, "--json", "mergeable", "--jq", ".mergeable")
-	cmd := h.cmd(ctx, "gh", args...)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("gh pr view mergeable: %w", err)
+// ghCLIError wraps a failed gh invocation, appending the compacted stderr
+// capture only when there is one, so errors without stderr (context canceled,
+// binary not found, silent nonzero exit) don't carry a dangling colon.
+func ghCLIError(op string, err error) error {
+	if detail := compactCLIError(exitStderr(err)); detail != "" {
+		return fmt.Errorf("%s: %w: %s", op, err, detail)
 	}
-	return normalizeMergeableState(strings.TrimSpace(string(out))), nil
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+// exitStderr returns the child process's captured stderr when err is an
+// *exec.ExitError, or nil otherwise. Output() only populates ExitError.Stderr
+// when cmd.Stderr was nil at Start time (true for every gh invocation here).
+func exitStderr(err error) []byte {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.Stderr
+	}
+	return nil
+}
+
+// compactCLIError collapses a gh CLI stderr capture to its first non-empty
+// line, capped to keep ci.log one line per poll.
+func compactCLIError(stderr []byte) string {
+	const maxLen = 200
+	for _, line := range strings.Split(string(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > maxLen {
+			cut := maxLen
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut]
+		}
+		return line
+	}
+	return ""
 }
 
 func (h *Host) FetchFailedCheckLogs(ctx context.Context, _ *scm.PR, branch, headSHA string, failingNames []string) (string, error) {
@@ -450,7 +597,9 @@ func normalizeMergeableState(raw string) scm.MergeableState {
 }
 
 func normalizeCheckBucket(bucket, state string) scm.CheckBucket {
-	if normalized := scm.CheckBucket(strings.TrimSpace(bucket)); normalized != "" {
+	switch normalized := scm.CheckBucket(strings.TrimSpace(bucket)); normalized {
+	case scm.CheckBucketPass, scm.CheckBucketFail, scm.CheckBucketPending,
+		scm.CheckBucketCancel, scm.CheckBucketSkip:
 		return normalized
 	}
 
